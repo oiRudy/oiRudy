@@ -1,0 +1,389 @@
+#!/usr/bin/env python3
+"""Gera os banners SVG (com animações leves) do portfólio em assets/.
+
+Uso:  python scripts/gerar_svgs.py
+Edite o bloco CONFIG para trocar textos e rode de novo.
+Animações: SMIL embutido no SVG (sem JavaScript). Para desligar, rode com ANIMAR=0.
+"""
+import itertools
+import os
+from contextlib import contextmanager
+from pathlib import Path
+from xml.sax.saxutils import escape
+
+# ----------------------------------------------------------------- CONFIG
+CONFIG = {
+    "nome": "oiRudy",
+    "eyebrow": "REDES CORPORATIVAS · CCNA → ENARSI",
+    "titulo1": "Redes corporativas,",
+    "titulo2": "do zero ao avançado.",
+    "sub1": "Labs de Cisco e open source, documentados,",
+    "sub2": "reproduzíveis e feitos só com ferramentas gratuitas.",
+    "dif_titulo": "Gratuito, lícito e ético.",
+    "dif_sub": "Freeware, freemium e open source: o caminho entre as pedras.",
+    "sobre_titulo": ["Redes na prática,", "documentadas um lab", "de cada vez."],
+    "sobre_desc": ["Experiência em redes e infraestrutura corporativa",
+                   "(Cisco IOS, OSPF, BGP e VPN). Documentando",
+                   "laboratórios progressivos para consolidar",
+                   "conhecimento."],
+}
+ANIMAR = os.environ.get("ANIMAR", "1") != "0"
+# -----------------------------------------------------------------------
+
+OUT = Path(__file__).resolve().parent.parent / "assets"
+FONT = "'Segoe UI','Helvetica Neue',Helvetica,Arial,sans-serif"
+MONO = "'SFMono-Regular',Consolas,'Liberation Mono',Menlo,monospace"
+BG1, BG2 = "#05060f", "#0c0e26"
+V1, V2, CY, GR, AM, RD = "#8b5cf6", "#6366f1", "#22d3ee", "#34d399", "#fbbf24", "#fb7185"
+VL = "#c4b5fd"
+TEXT, MUTED = "#f5f6ff", "#9aa0c3"
+_uid = itertools.count()
+
+
+def est(s, size, k=0.56, spacing=0.0):
+    return len(s) * (size * k + spacing)
+
+
+class Canvas:
+    def __init__(self, w, h, radius=18):
+        self.w, self.h, self.r = w, h, radius
+        self.defs, self.body = [], []
+
+    # --- gradientes e formas
+    def lin(self, stops, x1=0, y1=0, x2=1, y2=1):
+        gid = f"g{next(_uid)}"
+        st = "".join(f'<stop offset="{o}" stop-color="{c}" stop-opacity="{a}"/>' for o, c, a in stops)
+        self.defs.append(f'<linearGradient id="{gid}" x1="{x1}" y1="{y1}" x2="{x2}" y2="{y2}">{st}</linearGradient>')
+        return gid
+
+    def glow(self, cx, cy, r, color, op, drift=True):
+        n = next(_uid)
+        gid = f"g{n}"
+        self.defs.append(
+            f'<radialGradient id="{gid}" cx="{cx}" cy="{cy}" r="{r}" gradientUnits="userSpaceOnUse">'
+            f'<stop offset="0" stop-color="{color}" stop-opacity="{op}"/>'
+            f'<stop offset="1" stop-color="{color}" stop-opacity="0"/></radialGradient>')
+        anim = ""
+        if ANIMAR and drift:
+            dx, dy, dur = (28 if n % 2 else -28), (-16 if n % 3 else 16), 9 + n % 5
+            anim = (f'<animateTransform attributeName="transform" type="translate" values="0 0;{dx} {dy};0 0" '
+                    f'dur="{dur}s" repeatCount="indefinite" calcMode="spline" keyTimes="0;.5;1" '
+                    f'keySplines=".45 0 .55 1;.45 0 .55 1"/>')
+        self.body.append(f'<circle cx="{cx}" cy="{cy}" r="{r}" fill="url(#{gid})">{anim}</circle>')
+
+    def add(self, s):
+        self.body.append(s)
+
+    @contextmanager
+    def floating(self, dy=4, dx=0, dur=6, delay=0):
+        """Envolve o que for desenhado no bloco em um grupo que flutua suavemente."""
+        start = len(self.body)
+        yield
+        inner = self.body[start:]
+        del self.body[start:]
+        if not ANIMAR:
+            self.body.extend(inner)
+            return
+        self.body.append(
+            f'<g><animateTransform attributeName="transform" type="translate" values="0 0;{dx} {-dy};0 0" '
+            f'dur="{dur}s" begin="-{delay}s" repeatCount="indefinite" calcMode="spline" keyTimes="0;.5;1" '
+            f'keySplines=".45 0 .55 1;.45 0 .55 1"/>{"".join(inner)}</g>')
+
+    def pulse(self, cx, cy, r, color, delay=0, low=0.35, dur=2.4):
+        anim = (f'<animate attributeName="opacity" values="1;{low};1" dur="{dur}s" begin="-{delay}s" '
+                f'repeatCount="indefinite"/>') if ANIMAR else ""
+        self.add(f'<circle cx="{cx}" cy="{cy}" r="{r}" fill="{color}">{anim}</circle>')
+
+    # --- texto
+    def text(self, x, y, s, size=18, fill=TEXT, weight=400, font=FONT, anchor="start", spacing=0):
+        ls = f' letter-spacing="{spacing}"' if spacing else ""
+        self.add(f'<text x="{x}" y="{y}" font-family="{font}" font-size="{size}" font-weight="{weight}" '
+                 f'fill="{fill}" text-anchor="{anchor}"{ls}>{escape(s)}</text>')
+
+    def mono(self, x, y, parts, size=14):
+        spans = "".join(f'<tspan fill="{col}">{escape(s)}</tspan>' for s, col in parts)
+        self.add(f'<text x="{x}" y="{y}" font-family="{MONO}" font-size="{size}" xml:space="preserve" '
+                 f'style="white-space:pre">{spans}</text>')
+
+    # --- componentes
+    def card(self, x, y, w, h, r=16, strong=False):
+        a, b = (0.10, 0.03) if strong else (0.07, 0.02)
+        g = self.lin([(0, "#ffffff", a), (1, "#ffffff", b)], 0, 0, 0, 1)
+        self.add(f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="{r}" fill="url(#{g})" '
+                 f'stroke="#ffffff" stroke-opacity="0.11"/>')
+
+    def pill(self, x, y, s, color, size=13, h=28, dot=False, spacing=0, weight=600, w=None):
+        tw = est(s, size, 0.6, spacing) + (18 if dot else 0)
+        w = w or int(tw + 28)
+        self.add(f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="{h/2}" fill="{color}" fill-opacity="0.14" '
+                 f'stroke="{color}" stroke-opacity="0.45"/>')
+        tx = x + 14
+        if dot:
+            self.pulse(x + 17, y + h / 2, 4, color, delay=(int(x) % 5) * 0.5)
+            tx = x + 30
+        self.text(tx, y + h / 2 + size * 0.36, s, size, color if color != V1 else VL, weight, spacing=spacing)
+        return w
+
+    def icon(self, x, y, kind, size=44):
+        g = self.lin([(0, V1, 1), (1, V2, 1)])
+        self.add(f'<rect x="{x}" y="{y}" width="{size}" height="{size}" rx="12" fill="url(#{g})"/>')
+        paths = {
+            "check": '<circle cx="12" cy="12" r="8"/><path d="M8.5 12.5 L11 15 L16 9.5"/>',
+            "layers": '<path d="M12 4 L20 8.5 L12 13 L4 8.5 Z"/><path d="M4 12.5 L12 17 L20 12.5"/><path d="M4 16 L12 20.5 L20 16"/>',
+            "flask": '<path d="M10 4 H14"/><path d="M10.5 4 V10 L5.5 18 Q5 20 7 20 H17 Q19 20 18.5 18 L13.5 10 V4"/>',
+            "bolt": '<path d="M13 3 L5 13.5 H11 L10 21 L19 10 H13 Z"/>',
+            "mail": '<rect x="3.5" y="5.5" width="17" height="13" rx="2.5"/><path d="M4 7 L12 13 L20 7"/>',
+        }
+        o = (size - 24) / 2
+        self.add(f'<g transform="translate({x + o},{y + o})" fill="none" stroke="#fff" stroke-width="1.9" '
+                 f'stroke-linecap="round" stroke-linejoin="round">{paths[kind]}</g>')
+
+    def render(self, title, bg=True):
+        clip = f'<clipPath id="clip"><rect width="{self.w}" height="{self.h}" rx="{self.r}"/></clipPath>'
+        bgid = self.lin([(0, BG1, 1), (1, BG2, 1)], 0, 0, 0, 1)
+        base = f'<rect width="{self.w}" height="{self.h}" fill="url(#{bgid})"/>' if bg else ""
+        return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {self.w} {self.h}" '
+                f'width="{self.w}" height="{self.h}" role="img" aria-label="{escape(title)}">'
+                f'<title>{escape(title)}</title><defs>{clip}{"".join(self.defs)}</defs>'
+                f'<g clip-path="url(#clip)">{base}{"".join(self.body)}</g></svg>')
+
+
+def save(name, content):
+    OUT.mkdir(parents=True, exist_ok=True)
+    (OUT / name).write_text(content, encoding="utf-8")
+    print("ok", name)
+
+
+# ------------------------------------------------------------------ hero
+def hero(c_):
+    c = Canvas(1200, 420)
+    c.glow(940, 190, 340, V1, 0.42)
+    c.glow(1130, 400, 230, V2, 0.30)
+    c.glow(740, 50, 170, CY, 0.14)
+    c.pill(60, 44, c_["eyebrow"], V1, 13, 30, spacing=1.5)
+    tg = c.lin([(0, "#a78bfa", 1), (1, "#60a5fa", 1)], 0, 0, 1, 0)
+    c.text(60, 150, c_["titulo1"], 58, TEXT, 800)
+    c.text(60, 220, c_["titulo2"], 58, f"url(#{tg})", 800)
+    c.text(60, 274, c_["sub1"], 20, MUTED)
+    c.text(60, 302, c_["sub2"], 20, MUTED)
+    x = 60
+    for label, col in [("Freeware", GR), ("Freemium", AM), ("Open source", CY)]:
+        x += c.pill(x, 336, label, col, 14, 34, dot=True) + 12
+    cx, cy, cw, ch = 690, 64, 440, 268
+    with c.floating(dy=3, dur=9, delay=1):
+        c.card(cx, cy, cw, ch, 20, strong=True)
+        for i, col in enumerate(["#ff5f56", "#ffbd2e", "#27c93f"]):
+            c.add(f'<circle cx="{cx + 24 + i * 20}" cy="{cy + 24}" r="5.5" fill="{col}"/>')
+        c.text(cx + cw / 2, cy + 29, "R1 — terminal", 12, MUTED, 400, MONO, "middle")
+        c.add(f'<line x1="{cx}" y1="{cy + 46}" x2="{cx + cw}" y2="{cy + 46}" stroke="#fff" stroke-opacity="0.08"/>')
+        X = cx + 24
+        c.mono(X, 136, [("R1# ", MUTED), ("show ip ospf neighbor", "#67e8f9")])
+        c.mono(X, 160, [(f"{'Neighbor ID':<14}{'Pri':<5}{'State':<11}Interface", MUTED)])
+        c.mono(X, 184, [(f"{'2.2.2.2':<14}{'1':<5}", TEXT), (f"{'FULL/DR':<11}", GR), ("Gi0/0", TEXT)])
+        c.mono(X, 208, [(f"{'3.3.3.3':<14}{'1':<5}", TEXT), (f"{'FULL/BDR':<11}", GR), ("Gi0/1", TEXT)])
+        c.mono(X, 250, [("R1# ", MUTED), ("show ip bgp summary", "#67e8f9")])
+        c.mono(X, 274, [(f"{'Neighbor':<14}{'AS':<8}State", MUTED)])
+        c.mono(X, 298, [(f"{'10.0.0.2':<14}{'65002':<8}", TEXT), ("Established", GR)])
+        blink = ('<animate attributeName="opacity" values="1;1;0;0;1" keyTimes="0;.5;.5;.95;1" dur="1.2s" '
+                 'repeatCount="indefinite"/>') if ANIMAR else ""
+        # cursor alinhado pela própria fonte monoespaçada (espaços + bloco), sem depender de largura de caractere
+        c.add(f'<text x="{X}" y="298" font-family="{MONO}" font-size="14" fill="{GR}" xml:space="preserve" '
+              f'style="white-space:pre">{" " * 34}█{blink}</text>')
+    for i, (fx, fy, t1, t2, col) in enumerate([(960, 34, "BGP", "sessão Established", V1),
+                                                (650, 306, "OSPF", "vizinhos em FULL", CY)]):
+        with c.floating(dy=6, dx=2, dur=6 + i, delay=i * 2.5):
+            c.add(f'<rect x="{fx}" y="{fy}" width="200" height="56" rx="14" fill="#0b0d22" fill-opacity="0.92" '
+                  f'stroke="#fff" stroke-opacity="0.14"/>')
+            c.add(f'<rect x="{fx + 12}" y="{fy + 12}" width="32" height="32" rx="9" fill="{col}" fill-opacity="0.2" '
+                  f'stroke="{col}" stroke-opacity="0.6"/>')
+            c.pulse(fx + 28, fy + 28, 5, col, delay=i)
+            c.text(fx + 56, fy + 25, t1, 14, TEXT, 700)
+            c.text(fx + 56, fy + 43, t2, 12, MUTED)
+    alt = (f'{c_["nome"]}. {c_["eyebrow"]}. {c_["titulo1"]} {c_["titulo2"]} {c_["sub1"]} {c_["sub2"]} '
+           'Freeware, freemium e open source. Exemplo de terminal com vizinhos OSPF em FULL e sessão BGP Established.')
+    return c.render(alt)
+
+
+# ------------------------------------------------------------------- nav
+def nav(label, primary=False, accent=V1):
+    c = Canvas(240, 64, 0)
+    if primary:
+        g = c.lin([(0, V1, 1), (1, V2, 1)], 0, 0, 1, 0)
+        c.add(f'<rect width="240" height="64" fill="url(#{g})"/>')
+    else:
+        c.add('<rect width="240" height="64" fill="#0a0c1f"/>')
+        ga = c.lin([(0, accent, 0), (0.5, accent, 0.9), (1, accent, 0)], 0, 0, 1, 0)
+        pulse = ('<animate attributeName="opacity" values="1;.45;1" dur="3.2s" repeatCount="indefinite"/>'
+                 if ANIMAR else "")
+        c.add(f'<rect x="0" y="61" width="240" height="3" fill="url(#{ga})">{pulse}</rect>')
+    c.add('<rect width="240" height="64" fill="none" stroke="#fff" stroke-opacity="0.10"/>')
+    c.text(120, 39, label, 17, TEXT, 600, anchor="middle")
+    return c.render(label, bg=False)
+
+
+# ---------------------------------------------------------------- sobre
+def whoami(c_):
+    c = Canvas(1200, 332)
+    c.glow(1000, 160, 300, V2, 0.20)
+    c.glow(120, 320, 220, V1, 0.14)
+    c.pill(60, 36, "SOBRE MIM", V1, 12, 28, spacing=1.5)
+    tg = c.lin([(0, "#a78bfa", 1), (1, "#60a5fa", 1)], 0, 0, 1, 0)
+    for i, line in enumerate(c_["sobre_titulo"]):
+        c.text(60, 112 + i * 42, line, 34, TEXT if i == 0 else f"url(#{tg})", 700)
+    for i, line in enumerate(c_["sobre_desc"]):
+        c.text(60, 238 + i * 23, line, 16, MUTED)
+    stats = [("3", "certificações na trilha", "check"), ("10", "labs planejados", "flask"),
+             ("3", "níveis por domínio", "layers"), ("100%", "ferramentas gratuitas", "bolt")]
+    for i, (n, lab, ic) in enumerate(stats):
+        x, y = 640 + (i % 2) * 270, 68 + (i // 2) * 108
+        with c.floating(dy=3, dur=6 + (i % 3), delay=i * 1.7):
+            c.card(x, y, 250, 92, 16)
+            c.icon(x + 18, y + 24, ic, 44)
+            c.text(x + 78, y + 50, n, 30, TEXT, 700)
+            c.text(x + 78, y + 72, lab, 13, MUTED)
+    alt = (f'Sobre mim. {" ".join(c_["sobre_titulo"])} {" ".join(c_["sobre_desc"])} '
+           '3 certificações na trilha, 10 labs planejados, 3 níveis por domínio, 100% de ferramentas gratuitas.')
+    return c.render(alt)
+
+
+# --------------------------------------------------------------- caminho
+def caminho(c_):
+    c = Canvas(1200, 420)
+    c.glow(600, 60, 320, V1, 0.25)
+    c.glow(1100, 380, 220, CY, 0.12)
+    w = int(est("MEU DIFERENCIAL", 12, 0.6, 1.5) + 28)
+    c.pill(600 - w / 2, 30, "MEU DIFERENCIAL", V1, 12, 28, spacing=1.5)
+    c.text(600, 112, c_["dif_titulo"], 46, TEXT, 800, anchor="middle")
+    tg = c.lin([(0, "#a78bfa", 1), (1, "#22d3ee", 1)], 0, 0, 1, 0)
+    c.text(600, 152, c_["dif_sub"], 21, f"url(#{tg})", 600, anchor="middle")
+    cards = [("01", "Packet Tracer", "Freeware", GR, "Base do CCNA: VLANs, STP, OSPF, NAT e ACLs", "layers"),
+             ("02", "CML-Free", "Freemium", AM, "Labs reais da Cisco, até 5 nós simultâneos", "flask"),
+             ("03", "GNS3 + open source", "Open source", CY, "FRR, VyOS e MikroTik CHR, topologias maiores", "bolt")]
+    for i, (num, name, tag, col, desc, ic) in enumerate(cards):
+        x, y = 60 + i * 370, 192
+        with c.floating(dy=4, dur=7, delay=i * 2.3):
+            c.card(x, y, 340, 172, 18)
+            c.icon(x + 22, y + 22, ic, 44)
+            c.text(x + 318, y + 40, num, 13, MUTED, 600, MONO, "end")
+            c.text(x + 22, y + 98, name, 23, TEXT, 700)
+            c.pill(x + 22, y + 110, tag, col, 12, 24, dot=True)
+            c.text(x + 22, y + 156, desc, 13, MUTED)
+        if i < 2:
+            ax = x + 340 + 15
+            nudge = ('<animateTransform attributeName="transform" type="translate" values="-3 0;4 0;-3 0" '
+                     f'dur="1.8s" begin="-{i * 0.9}s" repeatCount="indefinite"/>') if ANIMAR else ""
+            c.add(f'<path d="M{ax - 5},{y + 80} L{ax + 5},{y + 88} L{ax - 5},{y + 96}" fill="none" stroke="{CY}" '
+                  f'stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">{nudge}</path>')
+    c.text(600, 396, "Cada limite de ferramenta é documentado e justifica a migração para a próxima camada.",
+           15, MUTED, 400, anchor="middle")
+    alt = (f'Meu diferencial. {c_["dif_titulo"]} {c_["dif_sub"]} Três etapas: Packet Tracer (freeware, base do CCNA), '
+           'CML-Free (freemium, labs reais da Cisco com até 5 nós) e GNS3 com open source (FRR, VyOS, MikroTik CHR). '
+           'Cada limite de ferramenta é documentado e justifica a migração para a próxima camada.')
+    return c.render(alt)
+
+
+# ----------------------------------------------------------------- trilha
+def trilha(c_):
+    c = Canvas(1200, 500)
+    c.glow(300, 60, 300, V2, 0.20)
+    c.glow(1000, 480, 260, V1, 0.16)
+    w = int(est("TRILHA DE LABS", 12, 0.6, 1.5) + 28)
+    c.pill(600 - w / 2, 30, "TRILHA DE LABS", V1, 12, 28, spacing=1.5)
+    c.text(600, 110, "Do iniciante ao avançado", 40, TEXT, 800, anchor="middle")
+    legend = [("planejado", MUTED), ("em construção", AM), ("concluído", GR)]
+    total = sum(est(l, 13, 0.56) + 40 for l, _ in legend)
+    lx = 600 - total / 2
+    for l, col in legend:
+        c.add(f'<circle cx="{lx + 6}" cy="141" r="5" fill="{col}"/>')
+        c.text(lx + 18, 146, l, 13, MUTED)
+        lx += est(l, 13, 0.56) + 40
+    domains = [
+        ("Switching L2", "CCNA · ENCOR", [("VLANs, trunk e STP", "CCNA · Packet Tracer"),
+                                         ("EtherChannel e HSRP", "CCNA/ENCOR · Packet Tracer"),
+                                         ("Segurança e tuning L2", "ENCOR · CML-Free")]),
+        ("Roteamento OSPF", "CCNA · ENCOR · ENARSI", [("OSPF single-area", "CCNA · Packet Tracer"),
+                                                      ("Multi-area e sumarização", "ENCOR · CML-Free"),
+                                                      ("Troubleshooting OSPF", "ENARSI · CML-Free / FRR")]),
+        ("Roteamento BGP", "ENCOR · ENARSI", [None, ("eBGP e iBGP", "ENCOR · CML-Free"),
+                                              ("Route-maps e multihoming", "ENARSI · GNS3 FRR/VyOS")]),
+        ("WAN · VPN · MPLS", "ENCOR · ENARSI", [None, ("DMVPN e IPsec", "ENCOR/ENARSI · CML-Free"),
+                                                ("VRF-Lite e L3VPN", "ENARSI · GNS3 FRR")]),
+    ]
+    levels = [("INICIANTE", GR), ("INTERMEDIÁRIO", AM), ("AVANÇADO", RD)]
+    for i, (dom, certs, labs) in enumerate(domains):
+        x, y, w_, h_ = 36 + i * 288, 172, 264, 296
+        with c.floating(dy=3, dur=7 + i % 2, delay=i * 1.9):
+            c.card(x, y, w_, h_, 18)
+            c.text(x + 22, y + 38, dom, 19, TEXT, 700)
+            c.text(x + 22, y + 58, certs, 12, VL)
+            for r, item in enumerate(labs):
+                y0 = y + 76 + r * 72
+                c.add(f'<line x1="{x + 22}" y1="{y0}" x2="{x + w_ - 22}" y2="{y0}" stroke="#fff" stroke-opacity="0.07"/>')
+                lv, lc = levels[r]
+                c.text(x + 22, y0 + 20, lv, 11, lc, 700, spacing=1.2)
+                if item is None:
+                    c.text(x + 22, y0 + 44, "Começa no intermediário", 13, "#5b6187", 400)
+                    continue
+                c.text(x + 22, y0 + 42, item[0], 14, TEXT, 600)
+                c.text(x + 22, y0 + 60, item[1], 12, MUTED)
+                c.pulse(x + w_ - 26, y0 + 36, 5, MUTED, delay=i * 0.7 + r * 0.5, low=0.3, dur=3)
+    alt = ("Trilha de labs, do iniciante ao avançado, todos planejados. Switching L2: VLANs, trunk e STP (CCNA); "
+           "EtherChannel e HSRP (CCNA/ENCOR); segurança e tuning L2 (ENCOR). OSPF: single-area (CCNA); "
+           "multi-area e sumarização (ENCOR); troubleshooting OSPF (ENARSI). BGP: eBGP e iBGP (ENCOR); "
+           "route-maps e multihoming (ENARSI). WAN e VPN: DMVPN e IPsec (ENCOR/ENARSI); VRF-Lite e L3VPN (ENARSI).")
+    return c.render(alt)
+
+
+# ------------------------------------------------------------------ stack
+def stack(c_):
+    c = Canvas(1200, 330)
+    c.glow(900, 60, 260, V1, 0.18)
+    w = int(est("STACK", 12, 0.6, 1.5) + 28)
+    c.pill(600 - w / 2, 30, "STACK", V1, 12, 28, spacing=1.5)
+    c.text(600, 108, "Ferramentas do laboratório", 34, TEXT, 800, anchor="middle")
+    groups = [("simuladores", ["Cisco Packet Tracer", "Cisco CML-Free", "GNS3 VM"]),
+              ("sistemas e imagens", ["Cisco IOS / IOL", "FRR", "VyOS", "MikroTik CHR", "Alpine Linux"]),
+              ("análise e automação", ["Wireshark", "Linux", "Python", "Netmiko", "Git", "draw.io"])]
+    y, names, k = 146, [], 0
+    for label, items in groups:
+        c.text(60, y + 25, label, 14, VL, 600, MONO)
+        x = 290
+        for it in items:
+            pw = int(est(it, 16, 0.56) + 36)
+            with c.floating(dy=2.5, dur=5 + k % 3, delay=k * 0.8):
+                c.card(x, y, pw, 40, 20)
+                c.text(x + pw / 2, y + 26, it, 16, TEXT, 500, anchor="middle")
+            x += pw + 12
+            names.append(it)
+            k += 1
+        y += 56
+    return c.render("Stack: " + ", ".join(names) + ".")
+
+
+# ---------------------------------------------------------------- contato
+def contato(c_):
+    c = Canvas(1200, 190, 22)
+    g = c.lin([(0, "#3b2a8f", 1), (1, "#4338ca", 1)], 0, 0, 1, 1)
+    c.add(f'<rect width="1200" height="190" fill="url(#{g})"/>')
+    c.glow(150, 40, 260, V1, 0.55)
+    c.glow(1100, 190, 260, CY, 0.22)
+    c.add('<rect x="0.5" y="0.5" width="1199" height="189" rx="22" fill="none" stroke="#fff" stroke-opacity="0.18"/>')
+    with c.floating(dy=5, dur=5, delay=0):
+        c.icon(60, 63, "mail", 64)
+    c.text(150, 98, "Vamos conversar.", 42, "#ffffff", 800)
+    c.text(150, 136, "Aberto a oportunidades e conversas sobre redes e infraestrutura.", 19, "#dfe3ff")
+    return c.render("Vamos conversar. Aberto a oportunidades e conversas sobre redes e infraestrutura.")
+
+
+if __name__ == "__main__":
+    save("hero.svg", hero(CONFIG))
+    save("nav-labs.svg", nav("Labs", primary=True))
+    save("nav-metodologia.svg", nav("Metodologia"))
+    save("nav-licencas.svg", nav("Licenças", accent=CY))
+    save("nav-linkedin.svg", nav("LinkedIn"))
+    save("nav-email.svg", nav("E-mail"))
+    save("whoami.svg", whoami(CONFIG))
+    save("caminho.svg", caminho(CONFIG))
+    save("trilha.svg", trilha(CONFIG))
+    save("stack.svg", stack(CONFIG))
+    save("contato.svg", contato(CONFIG))
